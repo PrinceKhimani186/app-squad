@@ -7,7 +7,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { sendGameSelectionToCRM } from "@/lib/crm";
-import { markGameSelected } from "@/services/enrollment";
+import { markGameSelected, getOnboardingEmail } from "@/services/enrollment";
+import { useQueryClient } from "@tanstack/react-query";
 
 interface Game {
   id: string;
@@ -704,6 +705,7 @@ function GameCard({
 
 export default function GameSelection() {
   const [, navigate] = useLocation();
+  const queryClient = useQueryClient();
   const [selectedGame, setSelectedGame] = useState<Game | null>(null);
   const [activeCategory, setActiveCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -735,15 +737,22 @@ export default function GameSelection() {
     setSelectedGame(prev => prev?.id === game.id ? null : game);
   };
 
-  const handleContinue = () => {
+  const handleContinue = async () => {
     if (!selectedGame) return;
 
     const lead = JSON.parse(localStorage.getItem("as_lead") || "{}");
     const application = JSON.parse(localStorage.getItem("as_application") || "{}");
     const source = localStorage.getItem("as_source") || "Direct";
     const clientName = application.name || lead.name || "";
-    const email = application.email || lead.email || "";
+    const email = getOnboardingEmail();
     const phone = application.phone || lead.phone || "";
+
+    console.info(
+      `[GameSelection Submit]\n` +
+      `  - Selected Game ID: ${selectedGame.id}\n` +
+      `  - Selected Game Title: ${selectedGame.name}\n` +
+      `  - Email: ${email}`
+    );
 
     localStorage.setItem("selectedGameTemplate", selectedGame.id);
     localStorage.setItem("selectedGameCategory", selectedGame.category);
@@ -764,10 +773,32 @@ export default function GameSelection() {
       source,
     });
 
-    // Track progress in Supabase (non-fatal) and cache flag locally
-    if (email) markGameSelected(email).catch(() => {/* graceful */});
+    // Track progress in Supabase (awaits to ensure DB is written before redirect)
+    if (email) {
+      console.log(`[GameSelection DB Update] Starting write: game_selected=true, onboarding_status=game_selected`);
+      try {
+        const res = await markGameSelected(email);
+        console.log(`[GameSelection DB Update] Response:`, res);
+      } catch (err) {
+        console.error(`[GameSelection DB Update] Error writing to Supabase:`, err);
+      }
+      
+      // Refetch the query cache to guarantee guards load the latest data immediately
+      console.log(`[GameSelection Cache] Refetching progress cache synchronously...`);
+      await queryClient.refetchQueries({ queryKey: ["onboardingProgress", email] });
+      
+      const freshRecord = queryClient.getQueryData<any>(["onboardingProgress", email]);
+      console.info(
+        `[GameSelection Cache Status]\n` +
+        `  - saved game_selected value: true\n` +
+        `  - refreshed game_selected value: ${freshRecord?.game_selected}\n` +
+        `  - refreshed onboarding_step: ${freshRecord?.onboarding_status}`
+      );
+    }
+
     localStorage.setItem("appSquadGameSelected", "true");
 
+    console.log(`[GameSelection Redirect] Navigating to: /onboarding/customization`);
     navigate("/onboarding/customization");
     window.scrollTo({ top: 0 });
   };

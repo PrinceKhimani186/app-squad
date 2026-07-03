@@ -115,7 +115,24 @@ router.post("/auth/save-password", async (req, res) => {
       return;
     }
 
-    req.log.info({ email: normalizedEmail }, "Auth: password saved to Supabase");
+    // Update customer_enrollment progress status
+    const { error: enrollErr } = await supabase
+      .from("customer_enrollment")
+      .update({
+        password_created: true,
+        onboarding_status: "password_created",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("email", normalizedEmail);
+
+    if (enrollErr) {
+      req.log.error({ err: enrollErr, email: normalizedEmail }, "Supabase save-password: failed to update customer_enrollment");
+      // Let it return success, or make it fatal? Since it governs the state machine redirects, let's treat it as fatal!
+      res.status(502).json({ error: "Failed to update onboarding progress state" });
+      return;
+    }
+
+    req.log.info({ email: normalizedEmail }, "Auth: password saved and progress updated to Supabase");
     res.json({ ok: true });
   } catch (err) {
     req.log.error({ err }, "Auth: save-password unexpected error");

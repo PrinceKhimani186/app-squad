@@ -3,7 +3,8 @@ import { motion } from "framer-motion";
 import { useLocation } from "wouter";
 import { ArrowRight, CheckCircle2, Palette, Shield, Sparkles } from "lucide-react";
 import { sendCustomizationToCRM } from "@/lib/crm";
-import { markCustomizationCompleted } from "@/services/enrollment";
+import { markCustomizationCompleted, getOnboardingEmail } from "@/services/enrollment";
+import { useQueryClient } from "@tanstack/react-query";
 
 const STEPS = ["Game Selected", "Customization", "Dashboard"];
 
@@ -124,6 +125,7 @@ function Hint({ text }: { text: string }) {
 
 export default function Customize() {
   const [, navigate] = useLocation();
+  const queryClient = useQueryClient();
 
   const [appName, setAppName] = useState("");
   const [tagline, setTagline] = useState("");
@@ -165,7 +167,7 @@ export default function Customize() {
     onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => Object.assign(e.target.style, blurStyle),
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
 
@@ -173,8 +175,15 @@ export default function Customize() {
     const application = JSON.parse(localStorage.getItem("as_application") || "{}");
     const source = localStorage.getItem("as_source") || "Direct";
     const clientName = application.name || lead.name || "";
-    const email = application.email || lead.email || "";
+    const email = getOnboardingEmail();
     const phone = application.phone || lead.phone || "";
+
+    console.info(
+      `[Customization Submit]\n` +
+      `  - App Name: ${appName}\n` +
+      `  - Concept: ${appConcept}\n` +
+      `  - Email: ${email}`
+    );
 
     const data = {
       appName,
@@ -206,10 +215,32 @@ export default function Customize() {
       source,
     });
 
-    // Track progress in Supabase (non-fatal) and cache flag locally
-    if (email) markCustomizationCompleted(email).catch(() => {/* graceful */});
+    // Track progress in Supabase (awaits to ensure DB is written before redirect)
+    if (email) {
+      console.log(`[Customization DB Update] Starting write: customization_completed=true, onboarding_status=customization_completed`);
+      try {
+        const res = await markCustomizationCompleted(email);
+        console.log(`[Customization DB Update] Response:`, res);
+      } catch (err) {
+        console.error(`[Customization DB Update] Error writing to Supabase:`, err);
+      }
+      
+      // Refetch the query cache to guarantee guards load the latest data immediately
+      console.log(`[Customization Cache] Refetching progress cache synchronously...`);
+      await queryClient.refetchQueries({ queryKey: ["onboardingProgress", email] });
+      
+      const freshRecord = queryClient.getQueryData<any>(["onboardingProgress", email]);
+      console.info(
+        `[Customization Cache Status]\n` +
+        `  - saved customization_completed value: true\n` +
+        `  - refreshed customization_completed value: ${freshRecord?.customization_completed}\n` +
+        `  - refreshed onboarding_step: ${freshRecord?.onboarding_status}`
+      );
+    }
+
     localStorage.setItem("appSquadCustomizationCompleted", "true");
 
+    console.log(`[Customization Redirect] Navigating to: /onboarding/dashboard`);
     navigate("/onboarding/dashboard");
     window.scrollTo({ top: 0 });
   };

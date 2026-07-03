@@ -12,8 +12,11 @@ async function resolveOnboardingRedirect(email: string): Promise<string> {
   try {
     const { record } = await getEnrollmentProgress(email);
     if (record) {
+      localStorage.setItem("appSquadAgreementSigned", record.agreement_signed ? "true" : "false");
       localStorage.setItem("appSquadGameSelected", record.game_selected ? "true" : "false");
       localStorage.setItem("appSquadCustomizationCompleted", record.customization_completed ? "true" : "false");
+      if (!record.agreement_signed) return "/onboarding/agreement";
+      if (!record.password_created) return "/set-password";
       if (!record.game_selected) return "/onboarding/game-selection";
       if (!record.customization_completed) return "/onboarding/customization";
       return "/onboarding/dashboard";
@@ -21,12 +24,14 @@ async function resolveOnboardingRedirect(email: string): Promise<string> {
   } catch {
     // Supabase not reachable — fall through to default
   }
-  return "/onboarding/game-selection";
+  return "/onboarding/agreement";
 }
 
 export default function StaffLogin() {
   const [, navigate] = useLocation();
-  const [email, setEmail]           = useState("");
+  const emailFromUrl = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("email") || "" : "";
+  
+  const [email, setEmail]           = useState(() => emailFromUrl || localStorage.getItem("appSquadPrefillEmail") || "");
   const [password, setPassword]     = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError]           = useState("");
@@ -53,6 +58,18 @@ export default function StaffLogin() {
 
     const normalizedEmail = email.trim().toLowerCase();
 
+    // Step 0 — Client-side hardcoded admin bypass
+    if (normalizedEmail === ADMIN_EMAIL.toLowerCase() && password === ADMIN_PASSWORD) {
+      localStorage.setItem(STORAGE_KEY, "true");
+      localStorage.setItem("appSquadLoggedIn", "true");
+      localStorage.setItem("appSquadUserEmail", normalizedEmail);
+      window.dispatchEvent(new Event("as_admin_auth_change"));
+
+      const redirect = await resolveOnboardingRedirect(normalizedEmail);
+      navigate(redirect);
+      return;
+    }
+
     try {
       // Step 1 — Check Supabase credentials (primary auth store)
       const supabaseRes = await fetch("/api/auth/verify-login", {
@@ -69,6 +86,7 @@ export default function StaffLogin() {
           // Supabase confirmed credentials — grant access
           localStorage.setItem("appSquadLoggedIn", "true");
           localStorage.setItem("appSquadUserEmail", normalizedEmail);
+          localStorage.removeItem("appSquadPrefillEmail");
           if (supabaseData.role === "admin") {
             localStorage.setItem(STORAGE_KEY, "true");
             window.dispatchEvent(new Event("as_admin_auth_change"));
@@ -77,8 +95,8 @@ export default function StaffLogin() {
           navigate(redirect);
           return;
         }
-        if (!supabaseData.skipped && supabaseData.reason !== undefined) {
-          // Supabase is configured and explicitly rejected — don't fall through
+        if (!supabaseData.skipped && supabaseData.reason !== undefined && supabaseData.reason !== "not_found") {
+          // Supabase is configured and explicitly rejected (e.g. wrong_password) — don't fall through
           setError("Incorrect email or password. Please try again.");
           setLoading(false);
           return;
@@ -97,6 +115,7 @@ export default function StaffLogin() {
           ) {
             localStorage.setItem("appSquadLoggedIn", "true");
             localStorage.setItem("appSquadUserEmail", normalizedEmail);
+            localStorage.removeItem("appSquadPrefillEmail");
             const redirect = await resolveOnboardingRedirect(normalizedEmail);
             navigate(redirect);
             return;
@@ -131,6 +150,7 @@ export default function StaffLogin() {
       localStorage.setItem(STORAGE_KEY, "true");
       localStorage.setItem("appSquadLoggedIn", "true");
       localStorage.setItem("appSquadUserEmail", normalizedEmail);
+      localStorage.setItem("appSquadEnrollmentEmail", normalizedEmail);
       window.dispatchEvent(new Event("as_admin_auth_change"));
 
       const redirect = await resolveOnboardingRedirect(normalizedEmail);
